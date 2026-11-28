@@ -761,10 +761,13 @@ impl App {
             container(text(tip).size(12)).padding([3, 8]).style(style::tooltip_box),
             iced::widget::tooltip::Position::Top,
         );
-        let mut bar = row![toggle, text(media::fmt_duration(pos)).size(13).color(TEXT).width(Length::Fixed(44.0)).align_x(Alignment::End)]
-            .spacing(10)
-            .align_y(Alignment::Center);
         let (lo, hi) = p.range();
+        // Both time labels get the width of the longest time they can show
+        // (the total, with every digit as a 0), so they never wrap or jiggle.
+        let widest: String = media::fmt_duration(hi).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let time_width = Length::Fixed(textfit::width(&widest, 13.0).ceil() + 4.0);
+        let time = |secs: f64, color| text(media::fmt_duration(secs)).size(13).color(color).wrapping(Wrapping::None).width(time_width);
+        let mut bar = row![toggle, time(pos, TEXT).align_x(Alignment::End)].spacing(10).align_y(Alignment::Center);
         if hi > lo {
             bar = bar.push(
                 iced::widget::slider(lo..=hi, pos.clamp(lo, hi), Message::SeekDrag)
@@ -775,7 +778,7 @@ impl App {
             );
         }
         bar = bar
-            .push(text(media::fmt_duration(hi)).size(13).color(TEXT_DIM).width(Length::Fixed(44.0)))
+            .push(time(hi, TEXT_DIM))
             .push(fitted_text(
                 {
                     let mut label = file.name();
