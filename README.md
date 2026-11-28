@@ -1,14 +1,17 @@
 # Audiobook Multi-tool
 
-A desktop audiobook renamer, metadata editor and M4B converter written in Rust with
-[Iced](https://iced.rs) 0.13. Media work is done by `ffmpeg` / `ffprobe`; book lookups use
+A desktop audiobook renamer, metadata editor and M4B converter for **Linux and Windows**,
+written in Rust with [Iced](https://iced.rs) 0.13. Media work is done by `ffmpeg` / `ffprobe`; book lookups use
 the [audnex.us](https://audnex.us) API.
 
 ## Requirements
 
 - Rust (stable)
-- `ffmpeg`, `ffprobe` and `curl` on `PATH` (`ffplay`, also part of ffmpeg, for audio preview)
-- Linux: an XDG desktop portal for file dialogs; the UI font is Noto Sans
+- `ffmpeg`, `ffprobe` and `curl` (`ffplay`, also part of ffmpeg, for audio preview). The app
+  looks for them next to its executable first (or in an `ffmpeg/bin` folder beside it), then on
+  `PATH`.
+- Linux: an XDG desktop portal for file dialogs
+- The UI font (Noto Sans, SIL Open Font License, see `assets/fonts/`) is built into the app
 
 ```bash
 cargo run --release -- [files or folders…]
@@ -19,6 +22,38 @@ Set `ABMT_TAB=rename|metadata|merge|convert` to choose the starting tab.
 **Wayland note:** winit 0.30 (used by Iced 0.13) only supports file drag-and-drop on X11, so on
 Linux the app runs through XWayland when it's available. Set `ABMT_WAYLAND=1` to force native
 Wayland; drag-and-drop then won't work, but the add buttons will.
+
+## Windows
+
+The same code builds on Windows. Differences from Linux:
+
+- **Setup:** install Rust from [rustup.rs](https://rustup.rs) (accept the Visual Studio C++ Build
+  Tools it offers) and ffmpeg, e.g. `winget install Gyan.FFmpeg`. Windows 10/11 already include
+  `curl`. Then `cargo build --release` gives `target\release\audiobook-multi-tool.exe`.
+- **Installing:** copy the `.exe` anywhere and make a Start-menu shortcut. To ship it without
+  requiring ffmpeg on `PATH`, put `ffmpeg.exe`, `ffprobe.exe` and `ffplay.exe` next to the `.exe`
+  (or in an `ffmpeg\bin` folder beside it).
+- **No console windows:** release builds are GUI apps, and ffmpeg/ffprobe/ffplay/curl run
+  without flashing a console. (Debug builds keep a console for log output.)
+- **Icon:** `build.rs` embeds `assets/icon.ico` into the `.exe` (needs the Windows SDK's resource
+  compiler, which the Visual Studio Build Tools install; without it the build still works, just
+  without the icon).
+- **Pause:** Windows can't freeze a playing process cleanly, so pausing stops the preview player
+  and resuming restarts it at the same position (a brief gap on resume).
+- **File names:** the Rename tab also flags names Windows forbids (`\ : * ? " < > |`, `CON`,
+  `NUL`, `COM1`…, a trailing dot or space), compares names without regard to letter case, and
+  allows case-only renames such as `book.mp3` → `Book.mp3`.
+- **Drag and drop** works natively (the XWayland workaround is Linux-only), as do the file dialogs.
+
+To check the Windows build from Linux without a Windows machine:
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+```
+
+```bash
+cargo check --target x86_64-pc-windows-gnu --all-targets
+```
 
 ## The file table
 

@@ -8,7 +8,6 @@ use std::process::Stdio;
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream};
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 
 #[derive(Debug, Clone)]
 pub enum PlayerEvent {
@@ -21,7 +20,7 @@ pub enum PlayerEvent {
 /// Plays `path` from `start` seconds, for at most `limit` seconds when given.
 pub fn play(path: PathBuf, start: f64, limit: Option<f64>) -> impl Stream<Item = PlayerEvent> {
     iced::stream::channel(4, move |mut tx: mpsc::Sender<PlayerEvent>| async move {
-        let mut cmd = Command::new("ffplay");
+        let mut cmd = crate::platform::command("ffplay");
         cmd.args(["-nodisp", "-autoexit", "-hide_banner", "-loglevel", "error", "-nostats"]);
         if start > 0.05 {
             cmd.arg("-ss").arg(format!("{start:.3}"));
@@ -67,14 +66,10 @@ pub fn play(path: PathBuf, start: f64, limit: Option<f64>) -> impl Stream<Item =
     })
 }
 
-/// Suspends (`true`) or resumes (`false`) the player process.
+/// Suspends (`true`) or resumes (`false`) the player process, where the
+/// platform supports that (see [`crate::platform::CAN_SUSPEND_PLAYER`]).
 pub fn set_paused(pid: u32, paused: bool) {
-    #[cfg(unix)]
-    unsafe {
-        libc::kill(pid as libc::pid_t, if paused { libc::SIGSTOP } else { libc::SIGCONT });
-    }
-    #[cfg(not(unix))]
-    let _ = (pid, paused);
+    crate::platform::set_suspended(pid, paused);
 }
 
 #[cfg(test)]

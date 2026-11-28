@@ -10,7 +10,6 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt, Stream};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "aiff", "aif", "ape",
@@ -136,7 +135,7 @@ struct FfFormat {
 
 pub async fn check_tools() -> Result<(), String> {
     for tool in ["ffmpeg", "ffprobe"] {
-        let ok = Command::new(tool)
+        let ok = crate::platform::command(tool)
             .arg("-version")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -146,14 +145,16 @@ pub async fn check_tools() -> Result<(), String> {
             .map(|s| s.success())
             .unwrap_or(false);
         if !ok {
-            return Err(format!("`{tool}` was not found on PATH — install ffmpeg to use this app."));
+            return Err(format!(
+                "`{tool}` was not found. Install ffmpeg (or place {tool} next to this app) to use it."
+            ));
         }
     }
     Ok(())
 }
 
 pub async fn probe(path: PathBuf) -> Result<Probe, String> {
-    let out = Command::new("ffprobe")
+    let out = crate::platform::command("ffprobe")
         .args([
             "-v",
             "error",
@@ -339,7 +340,7 @@ async fn run_ffmpeg_inner(
     total_secs: f64,
     tx: &mut mpsc::Sender<JobEvent>,
 ) -> Result<(), String> {
-    let mut child = Command::new("ffmpeg")
+    let mut child = crate::platform::command("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-nostats", "-progress", "pipe:1"])
         .args(&args)
         .stdin(Stdio::null())
@@ -379,7 +380,7 @@ async fn run_ffmpeg_inner(
 }
 
 async fn run_ffmpeg_quiet(args: Vec<OsString>) -> Result<(), String> {
-    let out = Command::new("ffmpeg")
+    let out = crate::platform::command("ffmpeg")
         .args(["-hide_banner", "-nostdin", "-y", "-loglevel", "error"])
         .args(&args)
         .stdin(Stdio::null())
@@ -538,7 +539,7 @@ fn fix_integer_widths(ilst: lofty::mp4::Ilst) -> lofty::mp4::Ilst {
 
 /// Reads the embedded cover image (stream `stream`) out of `path` as JPEG/PNG bytes.
 pub async fn extract_cover(path: &Path, stream: usize) -> Option<Vec<u8>> {
-    let out = Command::new("ffmpeg")
+    let out = crate::platform::command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args(["-map".to_string(), format!("0:{stream}")])
@@ -552,7 +553,7 @@ pub async fn extract_cover(path: &Path, stream: usize) -> Option<Vec<u8>> {
 
 /// Blocking version of [`extract_cover`], for use outside async code.
 pub fn extract_cover_blocking(path: &Path, stream: usize) -> Option<Vec<u8>> {
-    let out = std::process::Command::new("ffmpeg")
+    let out = crate::platform::std_command("ffmpeg")
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args(["-map".to_string(), format!("0:{stream}")])

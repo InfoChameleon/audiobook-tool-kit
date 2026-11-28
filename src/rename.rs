@@ -76,30 +76,8 @@ impl RenameState {
             rows.insert(f.id, PreviewRow { new, from: f.path.clone(), to, problem: None });
         }
 
-        // Validation.
-        let sources: HashSet<PathBuf> = rows.values().map(|r| r.from.clone()).collect();
-        let mut target_count: HashMap<PathBuf, usize> = HashMap::new();
-        for r in rows.values() {
-            *target_count.entry(r.to.clone()).or_default() += 1;
-        }
-        let mut problems = Vec::new();
-        for id in &order {
-            let r = rows.get_mut(id).unwrap();
-            r.problem = if r.new.trim().is_empty() || r.new == "." || r.new == ".." {
-                Some("empty name".into())
-            } else if r.new.contains('/') || r.new.contains('\0') {
-                Some("contains “/”".into())
-            } else if target_count.get(&r.to).copied().unwrap_or(0) > 1 {
-                Some("duplicate name".into())
-            } else if r.from != r.to && r.to.exists() && !sources.contains(&r.to) {
-                Some("a file with this name exists".into())
-            } else {
-                None
-            };
-            if let Some(p) = &r.problem {
-                problems.push(format!("{}: {p}", r.new));
-            }
-        }
+        // Validation (Windows rules when running on Windows).
+        let problems = check_targets(&mut rows, &order, cfg!(windows), |p| p.exists());
         let changes = rows.values().filter(|r| r.from != r.to && r.problem.is_none()).count();
         Preview { rows, error, changes, problems }
     }
@@ -234,6 +212,48 @@ fn status_bar<'a>(status: Option<Result<String, String>>, buttons: Vec<Element<'
     container(r).padding(iced::Padding { top: 18.0, ..iced::Padding::ZERO }).into()
 }
 
+/// Flags rename targets that can't be used. `windows` applies Windows rules:
+/// forbidden characters and reserved names, and case-insensitive comparison,
+/// so `book.mp3` → `Book.mp3` is allowed and two targets that differ only in
+/// case count as duplicates. Returns the problems as "name: reason" lines.
+fn check_targets(
+    rows: &mut HashMap<u64, PreviewRow>,
+    order: &[u64],
+    windows: bool,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Vec<String> {
+    let key = |p: &std::path::Path| {
+        let s = p.to_string_lossy();
+        if windows { s.to_lowercase() } else { s.into_owned() }
+    };
+    let sources: HashSet<String> = rows.values().map(|r| key(&r.from)).collect();
+    let mut target_count: HashMap<String, usize> = HashMap::new();
+    for r in rows.values() {
+        *target_count.entry(key(&r.to)).or_default() += 1;
+    }
+    let mut problems = Vec::new();
+    for id in order {
+        let r = rows.get_mut(id).unwrap();
+        r.problem = if r.new.trim().is_empty() || r.new == "." || r.new == ".." {
+            Some("empty name".into())
+        } else if r.new.contains('/') || r.new.contains('\0') {
+            Some("contains “/”".into())
+        } else if let Some(reason) = windows.then(|| crate::platform::windows_name_problem(&r.new)).flatten() {
+            Some(reason.into())
+        } else if target_count.get(&key(&r.to)).copied().unwrap_or(0) > 1 {
+            Some("duplicate name".into())
+        } else if r.from != r.to && exists(&r.to) && !sources.contains(&key(&r.to)) {
+            Some("a file with this name exists".into())
+        } else {
+            None
+        };
+        if let Some(p) = &r.problem {
+            problems.push(format!("{}: {p}", r.new));
+        }
+    }
+    problems
+}
+
 /// Renames in two phases (source → temp → target) so swaps and chains work.
 fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> (Vec<(PathBuf, PathBuf)>, Vec<String>) {
     let mut errors = Vec::new();
@@ -283,6 +303,48 @@ fn summarize(verb: &str, n: usize, errors: &[String]) -> Result<String, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(pairs: &[(&str, &str)]) -> (HashMap<u64, PreviewRow>, Vec<u64>) {
+        let mut rows = HashMap::new();
+        let mut order = Vec::new();
+        for (i, (from, to)) in pairs.iter().enumerate() {
+            let id = i as u64;
+            order.push(id);
+            let to_path = PathBuf::from("/books").join(to);
+            rows.insert(id, PreviewRow { new: to.to_string(), from: PathBuf::from("/books").join(from), to: to_path, problem: None });
+        }
+        (rows, order)
+    }
+
+    #[test]
+    fn case_only_rename_is_allowed_on_windows() {
+        // On Windows, Book.mp3 "exists" (it's the same file as book.mp3).
+        let exists = |p: &std::path::Path| p.to_string_lossy().to_lowercase() == "/books/book.mp3";
+        let (mut r, order) = rows(&[("book.mp3", "Book.mp3")]);
+        assert!(check_targets(&mut r, &order, true, exists).is_empty());
+        // Linux rules treat them as different names; the same check flags it there
+        // (on a real Linux disk Book.mp3 wouldn't exist, so it renames fine).
+        let (mut r, order) = rows(&[("book.mp3", "Book.mp3")]);
+        assert_eq!(check_targets(&mut r, &order, false, exists).len(), 1);
+    }
+
+    #[test]
+    fn windows_rules_catch_case_duplicates_and_bad_names() {
+        let none = |_: &std::path::Path| false;
+        let (mut r, order) = rows(&[("a.mp3", "Part.mp3"), ("b.mp3", "PART.mp3")]);
+        let p = check_targets(&mut r, &order, true, none);
+        assert_eq!(p.len(), 2, "{p:?}");
+        assert!(p[0].contains("duplicate"));
+        // Linux: different names, no problem.
+        let (mut r, order) = rows(&[("a.mp3", "Part.mp3"), ("b.mp3", "PART.mp3")]);
+        assert!(check_targets(&mut r, &order, false, none).is_empty());
+
+        let (mut r, order) = rows(&[("a.mp3", "Part 1: Intro.mp3"), ("b.mp3", "CON.mp3")]);
+        let p = check_targets(&mut r, &order, true, none);
+        assert!(p[0].contains("“:”") && p[1].contains("reserved"), "{p:?}");
+        let (mut r, order) = rows(&[("a.mp3", "Part 1: Intro.mp3"), ("b.mp3", "CON.mp3")]);
+        assert!(check_targets(&mut r, &order, false, none).is_empty(), "allowed on Linux");
+    }
 
     #[test]
     fn swap_via_batch() {

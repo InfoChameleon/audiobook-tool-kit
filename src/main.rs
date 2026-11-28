@@ -1,9 +1,13 @@
+// Release builds on Windows are GUI apps: no console window behind them.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audnex;
 mod chapters;
 mod convert;
 mod media;
 mod merge;
 mod metadata;
+mod platform;
 mod player;
 mod rename;
 mod rule;
@@ -33,6 +37,8 @@ pub fn main() -> iced::Result {
     iced::application("Audiobook Multi-tool", App::update, App::view)
         .theme(|_| style::theme())
         .settings(iced::Settings {
+            // Bundled so the UI looks the same everywhere (Windows rarely has Noto Sans).
+            fonts: vec![std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/NotoSans-Regular.ttf").as_slice())],
             default_font: style::FONT,
             default_text_size: Pixels(14.0),
             antialiasing: true,
@@ -42,16 +48,29 @@ pub fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(WINDOW_WIDTH, 880.0),
             icon: iced::window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
-            platform_specific: iced::window::settings::PlatformSpecific {
-                // Matches StartupWMClass and the icon name in the .desktop launcher.
-                // No dashes on purpose: KDE turns an unknown "a-b" icon name into "a",
-                // and Breeze ships an "audiobook" icon that would be used instead.
-                application_id: "AudiobookMultiTool".into(),
-                ..Default::default()
-            },
+            platform_specific: platform_window_settings(),
             ..Default::default()
         })
         .run_with(App::new)
+}
+
+/// Per-platform window options.
+fn platform_window_settings() -> iced::window::settings::PlatformSpecific {
+    #[cfg(target_os = "linux")]
+    {
+        iced::window::settings::PlatformSpecific {
+            // Matches StartupWMClass and the icon name in the .desktop launcher.
+            // No dashes on purpose: KDE turns an unknown "a-b" icon name into "a",
+            // and Breeze ships an "audiobook" icon that would be used instead.
+            application_id: "AudiobookMultiTool".into(),
+            ..Default::default()
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Windows/macOS defaults (Windows: native file drag-and-drop is on).
+        iced::window::settings::PlatformSpecific::default()
+    }
 }
 
 /// winit 0.30 (used by Iced 0.13) only delivers file drag-and-drop events on
@@ -371,6 +390,8 @@ struct App {
     play_error: Option<String>,
     hover_play_button: Option<PlayKey>,
     hover_transport: bool,
+    /// Pause by suspending the player process (Unix) rather than stopping it (Windows).
+    suspend_player: bool,
     rename: rename::RenameState,
     meta: metadata::MetadataState,
     chapters: chapters::ChaptersState,
@@ -406,6 +427,7 @@ impl App {
             play_error: None,
             hover_play_button: None,
             hover_transport: false,
+            suspend_player: platform::CAN_SUSPEND_PLAYER,
             rename: Default::default(),
             meta: Default::default(),
             chapters: Default::default(),
@@ -656,6 +678,7 @@ impl App {
     /// Pauses/resumes `key` if it's what's playing; otherwise plays the
     /// `(start, end)` span of its file (end = INFINITY for the whole file).
     fn toggle_or_start(&mut self, key: PlayKey, (start, end): (f64, f64)) -> Task<Message> {
+        let suspend = self.suspend_player;
         if let Some(p) = self.playing.as_mut().filter(|p| p.key() == key) {
             if p.paused {
                 match p.pid {
@@ -664,19 +687,24 @@ impl App {
                         p.paused = false;
                         p.since = Some(Instant::now());
                     }
-                    // Seeked while paused: no player process yet, start one there.
+                    // No player process (seeked while paused, or paused on a platform
+                    // that pauses by stopping the player): start one at the position.
                     None if p.handle.is_none() => {
                         let at = p.position();
                         return self.start_run(at);
                     }
                     None => p.paused = false,
                 }
-            } else {
+            } else if suspend {
                 p.pause_clock();
                 p.paused = true;
                 if let Some(pid) = p.pid {
                     player::set_paused(pid, true);
                 }
+            } else {
+                // Stop the player; resuming restarts it at the paused position.
+                p.kill_run();
+                p.paused = true;
             }
             return Task::none();
         }
@@ -1483,6 +1511,33 @@ mod player_tests {
     }
 
     #[test]
+    fn pause_by_stopping_the_player_resumes_at_the_same_spot() {
+        // The Windows behaviour: pausing stops ffplay, resuming restarts it where it was.
+        let (mut a, _) = App::new();
+        a.suspend_player = false;
+        a.tab = Tab::Convert;
+        a.files.push(AudioFile { id: 4, path: "/tmp/w.mp3".into(), probe: None, generation: 0 });
+        let _ = a.update(Message::PlayToggle(4));
+        let run = {
+            let p = a.playing.as_mut().unwrap();
+            p.duration = 100.0;
+            p.range = (0.0, 100.0);
+            p.pid = Some(4_242_424); // never signalled on this path
+            p.since = Some(Instant::now() - Duration::from_secs(5));
+            p.run
+        };
+        let _ = a.update(Message::PlayToggle(4)); // pause
+        let p = a.playing.as_ref().unwrap();
+        assert!(p.paused && p.handle.is_none() && p.pid.is_none(), "player stopped, not suspended");
+        let at = p.position();
+        assert!((at - 5.0).abs() < 0.2, "{at}");
+        let _ = a.update(Message::PlayToggle(4)); // resume
+        let p = a.playing.as_ref().unwrap();
+        assert!(!p.paused && p.handle.is_some() && p.run > run, "restarted as a new run");
+        assert!((p.base - at).abs() < 1e-9, "resumes where it paused");
+    }
+
+    #[test]
     fn position_clock_and_seeking() {
         let (mut a, _) = App::new();
         a.tab = Tab::Merge;
@@ -1529,6 +1584,7 @@ mod player_tests {
         assert!(p.base <= 60.0 && p.base > 59.0, "{}", p.base);
     }
 
+    #[cfg(target_os = "linux")]
     fn proc_state(pid: u32) -> char {
         std::fs::read_to_string(format!("/proc/{pid}/stat"))
             .ok()
@@ -1536,6 +1592,8 @@ mod player_tests {
             .unwrap_or('?')
     }
 
+    // Uses `sleep` and /proc to watch real process states: Linux only.
+    #[cfg(target_os = "linux")]
     #[test]
     fn play_pause_resume_and_finish() {
         let (mut a, _) = App::new();

@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use serde::Deserialize;
-use tokio::process::Command;
 
 const API: &str = "https://api.audnex.us";
 
@@ -107,7 +106,7 @@ pub fn is_valid_asin(asin: &str) -> bool {
 }
 
 async fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = Command::new("curl")
+    let out = crate::platform::command("curl")
         .args(["--silent", "--show-error", "--location", "--max-time", "30"])
         .args(args)
         .stdin(Stdio::null())
